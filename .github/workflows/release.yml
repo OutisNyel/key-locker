@@ -1,0 +1,345 @@
+name: Release
+run-name: Release ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (for example: v1.0.0)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark as a prerelease"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-2022
+    timeout-minutes: 30
+
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+      DOTNET_NOLOGO: "true"
+
+    steps:
+      - name: Validate release request
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:GITHUB_REF -cne 'refs/heads/main') {
+              throw 'Releases must be run from the main branch.'
+          }
+
+          $versionPattern = '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$'
+          if ($env:VERSION -cnotmatch $versionPattern) {
+              throw "Version '$($env:VERSION)' must use vMAJOR.MINOR.PATCH format."
+          }
+
+          $hasPrereleaseSuffix = $env:VERSION.Contains('-')
+          $isPrerelease = $env:PRERELEASE -eq 'true'
+          if ($hasPrereleaseSuffix -ne $isPrerelease) {
+              throw 'A prerelease version suffix and the prerelease option must be used together.'
+          }
+
+          $tagResponse = & gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/$($env:VERSION)"
+          if ($LASTEXITCODE -ne 0) {
+              throw 'Could not verify existing repository tags.'
+          }
+
+          $tagJson = $tagResponse -join [Environment]::NewLine
+          $exactTag = @($tagJson | ConvertFrom-Json) |
+              Where-Object { $_.ref -ceq "refs/tags/$($env:VERSION)" }
+          if ($null -ne $exactTag) {
+              throw "Tag '$($env:VERSION)' already exists."
+          }
+
+          $releaseFilter = ".[] | select(.tag_name == `"$($env:VERSION)`") | .id"
+          $releaseIds = & gh api `
+              --paginate `
+              "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" `
+              --jq $releaseFilter
+          if ($LASTEXITCODE -ne 0) {
+              throw 'Could not verify existing repository releases.'
+          }
+          if ($releaseIds) {
+              throw "A release or draft for '$($env:VERSION)' already exists."
+          }
+
+          $packageVersion = $env:VERSION.Substring(1)
+          "PACKAGE_VERSION=$packageVersion" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore KeyLocker.sln
+
+      - name: Build
+        run: >-
+          dotnet build KeyLocker.sln
+          -c Release
+          --no-restore
+          -warnaserror
+          -p:Version=$env:PACKAGE_VERSION
+          -p:ContinuousIntegrationBuild=true
+
+      - name: Test
+        run: >-
+          dotnet test KeyLocker.sln
+          -c Release
+          --no-build
+          --no-restore
+          --logger "trx;LogFileName=KeyLocker.Tests.trx"
+          --results-directory TestResults
+
+      - name: Restore win-x64 runtime
+        run: dotnet restore src/KeyLocker/KeyLocker.csproj -r win-x64
+
+      - name: Publish win-x64
+        run: >-
+          dotnet publish src/KeyLocker/KeyLocker.csproj
+          -c Release
+          --no-restore
+          -p:PublishProfile=win-x64
+          -p:Version=$env:PACKAGE_VERSION
+          -p:ContinuousIntegrationBuild=true
+          -o artifacts/key-locker-win-x64
+
+      - name: Package release
+        id: package
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          $publishDirectory = Join-Path $env:GITHUB_WORKSPACE 'artifacts\key-locker-win-x64'
+          $executablePath = Join-Path $publishDirectory 'KeyLocker.exe'
+          if (-not (Test-Path -LiteralPath $executablePath -PathType Leaf)) {
+              throw "Published executable was not found at '$executablePath'."
+          }
+
+          $artifactDirectory = Join-Path $env:GITHUB_WORKSPACE 'artifacts'
+          $zipName = "KeyLocker-$($env:VERSION)-win-x64.zip"
+          $zipPath = Join-Path $artifactDirectory $zipName
+          $checksumPath = "$zipPath.sha256"
+
+          Compress-Archive `
+              -Path (Join-Path $publishDirectory '*') `
+              -DestinationPath $zipPath `
+              -CompressionLevel Optimal `
+              -Force
+
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+          "$hash  $zipName" |
+              Set-Content -LiteralPath $checksumPath -Encoding ascii
+
+          "zip_path=$zipPath" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "checksum_path=$checksumPath" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Create release tag
+        id: create_tag
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          & gh api `
+              --method POST `
+              "repos/$env:GITHUB_REPOSITORY/git/refs" `
+              --raw-field "ref=refs/tags/$($env:VERSION)" `
+              --raw-field "sha=$env:GITHUB_SHA" `
+              --silent
+
+          if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+          }
+
+      - name: Create draft release
+        id: create_release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          $arguments = @(
+              'release'
+              'create'
+              $env:VERSION
+              '--repo'
+              $env:GITHUB_REPOSITORY
+              '--verify-tag'
+              '--title'
+              "Key Locker $($env:VERSION)"
+              '--generate-notes'
+              '--draft'
+          )
+
+          if ($env:PRERELEASE -eq 'true') {
+              $arguments += '--prerelease'
+          }
+
+          & gh @arguments
+          if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+          }
+
+          $releaseId = & gh release view `
+              $env:VERSION `
+              --repo $env:GITHUB_REPOSITORY `
+              --json databaseId `
+              --jq '.databaseId'
+
+          if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+          }
+
+          "release_id=$releaseId" |
+              Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Upload release assets
+        shell: pwsh
+        env:
+          CHECKSUM_PATH: ${{ steps.package.outputs.checksum_path }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          ZIP_PATH: ${{ steps.package.outputs.zip_path }}
+        run: |
+          & gh release upload `
+              $env:VERSION `
+              "$($env:ZIP_PATH)#Key Locker $($env:VERSION) win-x64" `
+              "$($env:CHECKSUM_PATH)#SHA-256 checksum" `
+              --repo $env:GITHUB_REPOSITORY
+
+          if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+          }
+
+      - name: Publish release
+        id: publish_release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          $arguments = @(
+              'release'
+              'edit'
+              $env:VERSION
+              '--repo'
+              $env:GITHUB_REPOSITORY
+              '--draft=false'
+          )
+
+          if ($env:PRERELEASE -ne 'true') {
+              $arguments += '--latest'
+          }
+
+          & gh @arguments
+          if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+          }
+
+      - name: Clean up failed draft release and tag
+        if: ${{ always() && steps.create_tag.outcome == 'success' && steps.publish_release.outcome != 'success' }}
+        shell: pwsh
+        env:
+          CREATE_RELEASE_OUTCOME: ${{ steps.create_release.outcome }}
+          CREATED_RELEASE_ID: ${{ steps.create_release.outputs.release_id }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:CREATE_RELEASE_OUTCOME -eq 'success') {
+              $releaseJson = & gh release view `
+                  $env:VERSION `
+                  --repo $env:GITHUB_REPOSITORY `
+                  --json databaseId,isDraft
+
+              if ($LASTEXITCODE -ne 0) {
+                  Write-Warning 'Could not verify the draft release; automatic cleanup was skipped.'
+                  exit 0
+              }
+
+              $release = $releaseJson | ConvertFrom-Json
+              if ([string]$release.databaseId -cne $env:CREATED_RELEASE_ID) {
+                  Write-Warning 'The release was replaced after creation; automatic cleanup was skipped.'
+                  exit 0
+              }
+
+              if (-not $release.isDraft) {
+                  Write-Warning 'The release is already published; automatic cleanup was skipped.'
+                  exit 0
+              }
+
+              & gh api `
+                  --method DELETE `
+                  "repos/$env:GITHUB_REPOSITORY/releases/$env:CREATED_RELEASE_ID" `
+                  --silent
+
+              if ($LASTEXITCODE -ne 0) {
+                  Write-Warning 'Could not delete the draft release; tag cleanup was skipped.'
+                  exit 0
+              }
+          }
+          else {
+              $releaseFilter = ".[] | select(.tag_name == `"$($env:VERSION)`") | .id"
+              $releaseIds = & gh api `
+                  --paginate `
+                  "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" `
+                  --jq $releaseFilter
+
+              if ($LASTEXITCODE -ne 0) {
+                  Write-Warning 'Could not verify existing releases; automatic cleanup was skipped.'
+                  exit 0
+              }
+
+              if ($releaseIds) {
+                  Write-Warning 'A release not created by this run uses the tag; automatic cleanup was skipped.'
+                  exit 0
+              }
+          }
+
+          $tagSha = & gh api `
+              "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$($env:VERSION)" `
+              --jq '.object.sha'
+
+          if ($LASTEXITCODE -ne 0) {
+              Write-Warning 'Could not verify the release tag; automatic cleanup was skipped.'
+              exit 0
+          }
+
+          if ($tagSha -cne $env:GITHUB_SHA) {
+              Write-Warning 'The release tag no longer points to this run; automatic cleanup was skipped.'
+              exit 0
+          }
+
+          & gh api `
+              --method DELETE `
+              "repos/$env:GITHUB_REPOSITORY/git/refs/tags/$($env:VERSION)" `
+              --silent
+
+          if ($LASTEXITCODE -ne 0) {
+              Write-Warning 'Could not delete the release tag; inspect it manually.'
+          }

@@ -62,3 +62,13 @@ dotnet publish src/KeyLocker/KeyLocker.csproj -c Release -p:PublishProfile=win-x
 
 发布产物位于
 `src\KeyLocker\bin\Release\net8.0-windows10.0.19041.0\win-x64\publish`。
+
+## 发布
+
+在 GitHub Actions 中手动运行 `Release` workflow，选择 `main` 分支并输入
+`vMAJOR.MINOR.PATCH` 格式的版本号，例如 `v1.0.0`。无需提前创建 Tag。
+预发布版本使用 `v1.0.0-beta.1` 之类的后缀，并同时勾选 prerelease。
+
+workflow 会先完成构建、测试、win-x64 发布、ZIP 打包和 SHA-256 校验；全部成功
+后才将 Tag 原子创建到本次验证过的提交上，再创建 GitHub Release，并将 ZIP 与
+校验和上传到 Releases 页面。
