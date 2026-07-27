@@ -15,6 +15,10 @@ Key Locker 是一个仅面向 Windows 10/11 的用户态输入屏蔽工具。进
 :u<Enter>
 ```
 
+## 界面预览
+
+![Key Locker 主窗口预览](docs/assets/preview.png)
+
 ## 使用
 
 1. 启动 Key Locker。
