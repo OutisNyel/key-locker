@@ -7,8 +7,14 @@
     <Nullable>enable</Nullable>
     <PlatformTarget>x64</PlatformTarget>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\key-locker.ico</ApplicationIcon>
     <AssemblyName>KeyLocker</AssemblyName>
     <RootNamespace>KeyLocker</RootNamespace>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Remove="Assets\key-locker.ico" />
+    <Resource Include="Assets\key-locker.ico" />
+  </ItemGroup>
 </Project>

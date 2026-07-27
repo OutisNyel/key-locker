@@ -1,5 +1,9 @@
 # Key Locker
 
+<p align="center">
+  <img src="src/KeyLocker/Assets/key-locker.png" alt="Key Locker 图标" width="160">
+</p>
+
 Key Locker 是一个仅面向 Windows 10/11 的用户态输入屏蔽工具。进入 Lock
 模式后，程序通过低级键盘和鼠标钩子吞掉当前交互式桌面上的输入，但不会覆盖或
 截图桌面。输入 `:` 会在当前显示器底部打开一行 Vim 风格命令栏；输入解锁
