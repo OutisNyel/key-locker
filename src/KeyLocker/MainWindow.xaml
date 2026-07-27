@@ -7,9 +7,10 @@
         Title="Key Locker"
         Icon="Assets/key-locker.ico"
         Width="620"
-        Height="360"
+        Height="400"
         MinWidth="520"
-        MinHeight="320"
+        MinHeight="360"
+        UseLayoutRounding="True"
         WindowStartupLocation="CenterScreen"
         Background="#FFF6F7F9">
     <Grid Margin="32">
@@ -26,18 +27,15 @@
                        FontWeight="SemiBold"
                        Foreground="#FF202124"
                        Text="键盘锁定" />
-            <TextBlock Margin="0,6,0,0"
-                       Foreground="#FF5F6368"
-                       Text="Normal mode · 设置解锁字符串后进入锁定模式" />
         </StackPanel>
 
         <StackPanel Grid.Row="1" Margin="0,28,0,0">
             <TextBlock Margin="0,0,0,8"
                        FontWeight="SemiBold"
                        Foreground="#FF3C4043"
-                       Text="解锁字符串（明文）" />
+                       Text="解锁字符串" />
             <TextBox x:Name="UnlockStringTextBox"
-                     Height="38"
+                     MinHeight="38"
                      MaxLength="64"
                      Padding="10,6"
                      VerticalContentAlignment="Center"
@@ -87,10 +85,16 @@
                     Orientation="Horizontal">
             <Button x:Name="SaveButton"
                     Margin="0,0,12,0"
+                    MinHeight="40"
+                    Padding="18,8"
+                    VerticalContentAlignment="Center"
                     Click="SaveButton_OnClick"
                     Content="保存设置"
                     IsDefault="True" />
             <Button x:Name="LockButton"
+                    MinHeight="40"
+                    Padding="18,8"
+                    VerticalContentAlignment="Center"
                     Click="LockButton_OnClick"
                     Content="进入 Lock mode" />
         </StackPanel>

@@ -1,0 +1,74 @@
+name: Windows CI
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test-publish:
+    runs-on: windows-2022
+    timeout-minutes: 20
+
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+      DOTNET_NOLOGO: "true"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore KeyLocker.sln
+
+      - name: Build
+        run: dotnet build KeyLocker.sln -c Release --no-restore -warnaserror
+
+      - name: Test
+        run: >-
+          dotnet test KeyLocker.sln
+          -c Release
+          --no-build
+          --no-restore
+          --logger "trx;LogFileName=KeyLocker.Tests.trx"
+          --results-directory TestResults
+
+      - name: Restore win-x64 runtime
+        run: dotnet restore src/KeyLocker/KeyLocker.csproj -r win-x64
+
+      - name: Publish win-x64
+        run: >-
+          dotnet publish src/KeyLocker/KeyLocker.csproj
+          -c Release
+          --no-restore
+          -p:PublishProfile=win-x64
+          -o artifacts/key-locker-win-x64
+
+      - name: Upload portable app
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: KeyLocker-win-x64
+          path: artifacts/key-locker-win-x64/**
+          if-no-files-found: error
+          retention-days: 14
